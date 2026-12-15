@@ -1,0 +1,18 @@
+services:
+  thormcp-hub:
+    build: .
+    image: ghcr.io/bboti86/thormcp-hub:latest
+    container_name: thormcp-hub
+    restart: unless-stopped
+    ports:
+      - "${HUB_PORT:-8765}:${HUB_PORT:-8765}"
+    env_file:
+      - .env
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os, urllib.request; port = os.getenv('HUB_PORT', '8765'); urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
