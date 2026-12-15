@@ -10,7 +10,7 @@ import time
 from typing import Any, Iterator
 
 from thormcp_hub.catalog import FtsQuerySanitizer, RomFilenameNormalizer, normalize_platform
-from thormcp_hub.config import StaticDeviceConfig
+from thormcp_hub.config import StaticDeviceConfig, VALID_SQLITE_JOURNAL_MODES
 from thormcp_hub.models import SyncSnapshotPayload
 from thormcp_hub.ownership import OwnedEntry
 
@@ -117,6 +117,12 @@ CREATE TABLE IF NOT EXISTS retroarch_cores (
     PRIMARY KEY(device_id, core_name, file_name)
 );
 
+CREATE TABLE IF NOT EXISTS device_tokens (
+    device_id TEXT PRIMARY KEY,
+    bearer_token TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS sync_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     device_id TEXT NOT NULL,
@@ -156,8 +162,12 @@ def _order_clause(sort_by: str, alias: str = "g") -> str:
 
 
 class HubDatabase:
-    def __init__(self, db_path: str) -> None:
+    def __init__(self, db_path: str, *, journal_mode: str = "WAL") -> None:
         self.db_path = db_path
+        clean_mode = (journal_mode or "WAL").strip().upper()
+        self.journal_mode = (
+            clean_mode if clean_mode in VALID_SQLITE_JOURNAL_MODES else "WAL"
+        )
         self._lock = threading.RLock()
         self._conn: sqlite3.Connection | None = None
 
@@ -169,7 +179,7 @@ class HubDatabase:
                 Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
             conn = sqlite3.connect(self.db_path, check_same_thread=False)
             conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute(f"PRAGMA journal_mode = {self.journal_mode}")
             conn.execute("PRAGMA synchronous = NORMAL")
             conn.execute("PRAGMA foreign_keys = ON")
             conn.executescript(SCHEMA_SQL)
@@ -1188,5 +1198,49 @@ class HubDatabase:
     ) -> list[OwnedEntry]:
         return await asyncio.to_thread(self.get_all_owned_entries, device_id=device_id)
 
+    def set_device_token(self, device_id: str, bearer_token: str) -> None:
+        now_ms = _now_ms()
+        with self._connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO device_tokens (device_id, bearer_token, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(device_id) DO UPDATE SET
+                    bearer_token = excluded.bearer_token,
+                    updated_at = excluded.updated_at
+                """,
+                (device_id.strip(), bearer_token.strip(), now_ms),
+            )
+            conn.commit()
+
+    def delete_device_token(self, device_id: str) -> bool:
+        with self._connection() as conn:
+            cur = conn.execute(
+                "DELETE FROM device_tokens WHERE device_id = ?",
+                (device_id.strip(),),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+
+    def get_device_token(self, device_id: str) -> str | None:
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT bearer_token FROM device_tokens WHERE device_id = ? LIMIT 1",
+                (device_id.strip(),),
+            ).fetchone()
+            if row is None:
+                return None
+            val = str(row["bearer_token"] or "").strip()
+            return val or None
+
     async def a_get_recent_sync_history(self, limit: int = 20) -> list[dict[str, Any]]:
         return await asyncio.to_thread(self.get_recent_sync_history, limit)
+
+    async def a_set_device_token(self, device_id: str, bearer_token: str) -> None:
+        await asyncio.to_thread(self.set_device_token, device_id, bearer_token)
+
+    async def a_delete_device_token(self, device_id: str) -> bool:
+        return await asyncio.to_thread(self.delete_device_token, device_id)
+
+    async def a_get_device_token(self, device_id: str) -> str | None:
+        return await asyncio.to_thread(self.get_device_token, device_id)

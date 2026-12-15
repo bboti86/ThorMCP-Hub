@@ -9,8 +9,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-RUN groupadd -r thormcp && useradd -r -g thormcp -d /app -s /sbin/nologin thormcp \
-    && mkdir -p /data && chown thormcp:thormcp /data
+RUN groupadd -g 999 -r thormcp && useradd -u 999 -r -g thormcp -d /app -s /sbin/nologin thormcp \
+    && mkdir -p /data && chown 999:999 /data
 
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src

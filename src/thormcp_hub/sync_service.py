@@ -102,16 +102,27 @@ class SyncService:
                     if dev.get("lan_mcp_url"):
                         await self.pull_from_device(dev["device_id"])
 
+    async def _resolve_device_token(self, device_id: str) -> str:
+        db_token = await self.db.a_get_device_token(device_id)
+        if db_token:
+            return db_token
+        return self.config.token_for_device(device_id)
+
     async def handle_push(self, payload: SyncSnapshotPayload) -> dict[str, Any]:
         return await self.db.a_ingest_snapshot(payload, direction="push", mark_online=True)
 
     async def poll_device_health(self, device: dict[str, Any]) -> dict[str, Any]:
         device_id = str(device["device_id"])
+        was_online = bool(device.get("is_online"))
         base_url = mcp_url_to_base_url(device.get("lan_mcp_url"))
         if not base_url:
             await self.db.a_update_device_health(
                 device_id, is_online=False, error="No lan_mcp_url recorded"
             )
+            if was_online:
+                logger.info("Device '%s' marked OFFLINE (no lan_mcp_url)", device_id)
+            else:
+                logger.debug("Device '%s' health check skipped (no lan_mcp_url)", device_id)
             return {"device_id": device_id, "is_online": False, "error": "No lan_mcp_url"}
         try:
             resp = await self._client.get(f"{base_url}/health", timeout=3.0)
@@ -121,13 +132,25 @@ class SyncService:
                 await self.db.a_update_device_health(
                     device_id, is_online=True, error=None, app_version=app_version
                 )
+                if not was_online:
+                    logger.info("Device '%s' is now ONLINE (%s)", device_id, base_url)
+                else:
+                    logger.debug("Device '%s' health check OK", device_id)
                 return {"device_id": device_id, "is_online": True, "health": body}
             err = f"HTTP {resp.status_code}"
             await self.db.a_update_device_health(device_id, is_online=False, error=err)
+            if was_online:
+                logger.info("Device '%s' went OFFLINE (%s)", device_id, err)
+            else:
+                logger.debug("Device '%s' still OFFLINE (%s)", device_id, err)
             return {"device_id": device_id, "is_online": False, "error": err}
         except Exception as exc:
             err = str(exc) or exc.__class__.__name__
             await self.db.a_update_device_health(device_id, is_online=False, error=err[:300])
+            if was_online:
+                logger.info("Device '%s' went OFFLINE (%s)", device_id, err[:160])
+            else:
+                logger.debug("Device '%s' still OFFLINE (%s)", device_id, err[:160])
             return {"device_id": device_id, "is_online": False, "error": err[:300]}
 
     async def poll_all_devices_health(self) -> list[dict[str, Any]]:
@@ -155,7 +178,7 @@ class SyncService:
         last_hash = device.get("last_snapshot_hash")
         if last_hash:
             headers["If-None-Match"] = f'"{last_hash}"'
-        dev_token = self.config.token_for_device(device_id)
+        dev_token = await self._resolve_device_token(device_id)
         if dev_token:
             headers["Authorization"] = f"Bearer {dev_token}"
 
@@ -172,7 +195,10 @@ class SyncService:
                     "games_count": device.get("games_count", 0),
                 }
             if resp.status_code == 401:
-                err = "Device rejected sync request (401 Unauthorized). Check DEVICE_TOKENS_JSON."
+                err = (
+                    "Device rejected sync request (401 Unauthorized). "
+                    "Set token via DEVICE_TOKENS_JSON or PUT /api/devices/<id>/token."
+                )
                 await self.db.a_record_sync_error(device_id, "pull", err)
                 return {"device_id": device_id, "status": "error", "error": err}
             if resp.status_code != 200:
@@ -248,7 +274,7 @@ class SyncService:
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
         }
-        dev_token = self.config.token_for_device(device_id)
+        dev_token = await self._resolve_device_token(device_id)
         if dev_token:
             headers["Authorization"] = f"Bearer {dev_token}"
 

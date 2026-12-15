@@ -9,6 +9,9 @@ services:
     env_file:
       - .env
     volumes:
+      # Container runs as non-root UID/GID 999:999.
+      # For a host bind mount, ensure writable permissions: sudo chown -R 999:999 ./data
+      # Or replace `./data:/data` with a named Docker volume (`thormcp_data:/data`).
       - ./data:/data
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import os, urllib.request; port = os.getenv('HUB_PORT', '8765'); urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=3)\""]

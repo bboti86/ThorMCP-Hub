@@ -26,6 +26,20 @@ def _parse_csv(raw: str | None) -> list[str]:
     return [item.strip() for item in raw.split(",") if item.strip()]
 
 
+VALID_SQLITE_JOURNAL_MODES = frozenset({"WAL", "DELETE", "TRUNCATE", "PERSIST", "MEMORY", "OFF"})
+VALID_LOG_LEVELS = frozenset({"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"})
+
+
+def _parse_journal_mode(raw: str | None, default: str = "WAL") -> str:
+    candidate = (raw or "").strip().upper()
+    return candidate if candidate in VALID_SQLITE_JOURNAL_MODES else default
+
+
+def _parse_log_level(raw: str | None, default: str = "INFO") -> str:
+    candidate = (raw or "").strip().upper()
+    return candidate if candidate in VALID_LOG_LEVELS else default
+
+
 @dataclass(slots=True)
 class StaticDeviceConfig:
     device_id: str
@@ -54,6 +68,8 @@ class HubConfig:
     romm_password: str = ""
     romm_api_token: str = ""
     allow_launch_proxy: bool = True
+    log_level: str = "INFO"
+    sqlite_journal_mode: str = "WAL"
 
     @property
     def effective_sync_token(self) -> str:
@@ -82,6 +98,27 @@ class HubConfig:
             if static_dev.device_id == device_id and static_dev.bearer_token.strip():
                 return static_dev.bearer_token.strip()
         return self.default_device_bearer_token.strip()
+
+    def config_warnings(self) -> list[str]:
+        warnings: list[str] = []
+        if self.romm_base_url.strip() and not self.is_romm_configured:
+            warnings.append(
+                "ROMM_BASE_URL is set without ROMM_API_TOKEN or ROMM_USERNAME+ROMM_PASSWORD; "
+                "check_romm_server is disabled."
+            )
+        has_igdb_id = bool(self.igdb_client_id.strip())
+        has_igdb_secret = bool(self.igdb_client_secret.strip())
+        if has_igdb_id != has_igdb_secret:
+            warnings.append(
+                "Partial IGDB config: set both IGDB_CLIENT_ID and IGDB_CLIENT_SECRET "
+                "to enable search_external_gamedb."
+            )
+        if self.host.strip() == "0.0.0.0" and not self.bearer_token.strip():
+            warnings.append(
+                "HUB_BEARER_TOKEN is empty while listening on 0.0.0.0; "
+                "set a Bearer token before exposing /mcp beyond trusted localhost."
+            )
+        return warnings
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> HubConfig:
@@ -151,4 +188,8 @@ class HubConfig:
             romm_password=source.get("ROMM_PASSWORD") or "",
             romm_api_token=(source.get("ROMM_API_TOKEN") or "").strip(),
             allow_launch_proxy=_parse_bool(source.get("ALLOW_LAUNCH_PROXY"), True),
+            log_level=_parse_log_level(source.get("LOG_LEVEL"), "INFO"),
+            sqlite_journal_mode=_parse_journal_mode(
+                source.get("HUB_SQLITE_JOURNAL_MODE"), "WAL"
+            ),
         )

@@ -1,0 +1,52 @@
+# Prebuilt Docker Swarm stack example with Traefik v3 + optional Authentik ForwardAuth
+# Note: Docker Swarm ignores `.env` for YAML `${VAR}` substitution, so pass config via `env_file`
+# and keep Swarm SQLite single-writer (replicas: 1 + order: stop-first).
+services:
+  thormcp-hub:
+    image: ghcr.io/bboti86/thormcp-hub:latest
+    env_file:
+      - .env
+    volumes:
+      # Container runs as UID/GID 999:999 (`chown -R 999:999 /path/to/data` for bind mounts)
+      # Set HUB_SQLITE_JOURNAL_MODE=DELETE in `.env` if `/data` resides on NFS / network storage.
+      - thormcp_data:/data
+    networks:
+      - traefik
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os, urllib.request; port = os.getenv('HUB_PORT', '8765'); urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      replicas: 1
+      update_config:
+        order: stop-first
+      restart_policy:
+        condition: any
+      # placement:
+      #   constraints:
+      #     - node.hostname == your-single-db-node
+      labels:
+        - "traefik.enable=true"
+        - "traefik.http.services.thormcp.loadbalancer.server.port=8765"
+        - "traefik.http.services.thormcp.loadbalancer.responseforwarding.flushinterval=-1"
+        # Dashboard router (protected by Authentik ForwardAuth if enabled)
+        - "traefik.http.routers.thormcp-web.rule=Host(`thormcp.home.example.org`)"
+        - "traefik.http.routers.thormcp-web.entrypoints=websecure"
+        - "traefik.http.routers.thormcp-web.tls=true"
+        - "traefik.http.routers.thormcp-web.priority=10"
+        # - "traefik.http.routers.thormcp-web.middlewares=authentik@docker"
+        # API + MCP router (bypasses ForwardAuth; protected by HUB_BEARER_TOKEN / HUB_SYNC_TOKEN)
+        # Traefik v3 requires separate single-argument PathPrefix() matchers joined by `||`:
+        - "traefik.http.routers.thormcp-api.rule=Host(`thormcp.home.example.org`) && (PathPrefix(`/mcp`) || PathPrefix(`/sse`) || PathPrefix(`/messages`) || PathPrefix(`/api/sync`) || PathPrefix(`/api/devices`) || PathPrefix(`/health`))"
+        - "traefik.http.routers.thormcp-api.entrypoints=websecure"
+        - "traefik.http.routers.thormcp-api.tls=true"
+        - "traefik.http.routers.thormcp-api.priority=20"
+
+volumes:
+  thormcp_data:
+
+networks:
+  traefik:
+    external: true

@@ -26,6 +26,7 @@ def _parse_mcp_body(resp: httpx.Response) -> dict:
 async def test_full_streamable_http_mcp_handshake_and_tools(tmp_path) -> None:
     def external_handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "id.twitch.tv":
+            assert request.url.query == b""
             return httpx.Response(
                 200, json={"access_token": "tok123", "expires_in": 3600}
             )

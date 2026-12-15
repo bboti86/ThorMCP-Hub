@@ -7,6 +7,7 @@ import gzip
 import hmac
 import html
 import json
+import logging
 from typing import Any, AsyncIterator
 
 import httpx
@@ -60,7 +61,7 @@ class ThorHubAuthAndCorsMiddleware:
 
     _CORS_HEADERS: tuple[tuple[bytes, bytes], ...] = (
         (b"access-control-allow-origin", b"*"),
-        (b"access-control-allow-methods", b"GET, POST, DELETE, OPTIONS"),
+        (b"access-control-allow-methods", b"GET, POST, PUT, DELETE, OPTIONS"),
         (
             b"access-control-allow-headers",
             b"Authorization, Content-Type, Content-Encoding, Accept, Accept-Encoding, "
@@ -99,7 +100,12 @@ class ThorHubAuthAndCorsMiddleware:
         realm = "ThorMCP-Hub"
         if path == "/mcp" or path.startswith("/mcp/") or path == "/sse" or path.startswith("/sse/") or path == "/messages" or path.startswith("/messages/"):
             required_token = self.config.bearer_token.strip()
-        elif path == "/api/sync" or path.startswith("/api/sync/") or path == "/api/devices":
+        elif (
+            path == "/api/sync"
+            or path.startswith("/api/sync/")
+            or path == "/api/devices"
+            or path.startswith("/api/devices/")
+        ):
             required_token = self.config.effective_sync_token
             realm = "ThorMCP-Hub-Sync"
 
@@ -155,7 +161,7 @@ def create_hub_app(
     enable_background_tasks: bool = True,
 ) -> tuple[ASGIApp, HubAppContext]:
     cfg = config or HubConfig.from_env()
-    db = HubDatabase(cfg.db_path)
+    db = HubDatabase(cfg.db_path, journal_mode=cfg.sqlite_journal_mode)
     db.initialize()
     db.seed_static_devices(cfg.static_devices)
 
@@ -350,9 +356,40 @@ def create_hub_app(
         devices = await db.a_list_devices()
         return JSONResponse({"count": len(devices), "devices": devices})
 
+    async def set_device_token_endpoint(request: Request) -> Response:
+        device_id = str(request.path_params.get("device_id") or "").strip()
+        if not device_id:
+            return JSONResponse({"error": "Missing device_id"}, status_code=400)
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "Expected JSON body"}, status_code=400)
+        token = str(body.get("bearer_token") or "").strip() if isinstance(body, dict) else ""
+        if not token:
+            return JSONResponse(
+                {"error": "Field 'bearer_token' must be a non-empty string"}, status_code=400
+            )
+        await db.a_set_device_token(device_id, token)
+        return JSONResponse(
+            {"status": "ok", "device_id": device_id, "token_configured": True}
+        )
+
+    async def delete_device_token_endpoint(request: Request) -> Response:
+        device_id = str(request.path_params.get("device_id") or "").strip()
+        if not device_id:
+            return JSONResponse({"error": "Missing device_id"}, status_code=400)
+        deleted = await db.a_delete_device_token(device_id)
+        return JSONResponse(
+            {"status": "ok", "device_id": device_id, "deleted": deleted}
+        )
+
+    app_logger = logging.getLogger("thormcp_hub.app")
+
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
         db.initialize()
+        for warning in cfg.config_warnings():
+            app_logger.warning("%s", warning)
         async with mcp_server.session_manager.run():
             if enable_background_tasks:
                 sync_service.start_background_tasks()
@@ -370,6 +407,16 @@ def create_hub_app(
         Route("/api/sync/ping", endpoint=sync_ping_endpoint, methods=["GET"]),
         Route("/api/sync/push", endpoint=sync_push_endpoint, methods=["POST"]),
         Route("/api/devices", endpoint=list_devices_endpoint, methods=["GET"]),
+        Route(
+            "/api/devices/{device_id:str}/token",
+            endpoint=set_device_token_endpoint,
+            methods=["PUT"],
+        ),
+        Route(
+            "/api/devices/{device_id:str}/token",
+            endpoint=delete_device_token_endpoint,
+            methods=["DELETE"],
+        ),
         *mcp_sse_app.routes,
         Mount("/", app=mcp_http_app),
     ]
