@@ -1,27 +1,50 @@
-# ThorMCP-Hub
+<div align="center">
+  <h1>ThorMCP-Hub</h1>
+  <p><strong>24/7 Offline-Capable &amp; Multi-Device Docker Companion Server for <a href="https://github.com/bboti86/ThorMCP">ThorMCP</a></strong></p>
+  <p>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-38BDF8.svg" alt="MIT License" /></a>
+    <img src="https://img.shields.io/badge/Python-3.12%2B-38BDF8.svg" alt="Python 3.12+" />
+    <img src="https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-0EA5E9.svg" alt="Docker Multi-Arch" />
+    <a href="https://github.com/bboti86/ThorMCP"><img src="https://img.shields.io/badge/ThorMCP-v0.2.0%2B-22C55E.svg" alt="ThorMCP v0.2.0+" /></a>
+  </p>
+</div>
 
-**Multi-device Docker homelab companion hub and 24/7 offline-capable MCP server for [ThorMCP](https://github.com/bboti86/ThorMCP).**
+**ThorMCP-Hub** is a lightweight Python Docker homelab companion for **[ThorMCP](https://github.com/bboti86/ThorMCP)** (`v0.2.0+`).
 
-When your AYN Thor or other Android gaming handhelds are powered off, asleep, or away from home, **ThorMCP-Hub** keeps a synchronized SQLite FTS5 mirror of your libraries, disk usage, save timestamps, and installed emulators online 24/7 — and automatically proxies live `launch_game_on_device` requests when a handheld is awake on your LAN.
+When your AYN Thor or other Android gaming handhelds are powered off, asleep, or away from home, **ThorMCP-Hub** keeps a synchronized SQLite FTS5 mirror of your ROM libraries, per-game storage usage, save-state timestamps, and installed emulators online **24/7** — aggregates **multiple handhelds** under one MCP endpoint — and transparently proxies live `launch_game_on_device` commands whenever a handheld is awake on your LAN.
 
 ---
 
-## Key Features
+## Highlights
 
-- **24/7 Offline Availability:** Query your ROM libraries, saves, disk space, and emulators from any AI client even while handhelds are turned off.
-- **First-Class Multi-Device Support:** Sync two or more Android handhelds (`AYN Thor`, `Odin 2 Portal`, `Retroid Pocket`, etc.) into one unified MCP endpoint, or filter any tool call with `device_id`.
+- **24/7 Offline Queryability:** Search owned games, disk usage, save activity, and installed emulators from any AI client even while handhelds are powered off.
+- **First-Class Multi-Device Aggregation:** Sync multiple Android handhelds (`AYN Thor`, `Odin 2 Portal`, `Retroid Pocket`, etc.) into one unified library or scope any MCP call with `device_id` (plus automatic `other_device_copies` & multi-device `owned_devices`).
 - **Hybrid Push + Pull Sync (`schema_version = 1`):**
-  - Handhelds push gzipped incremental snapshots automatically after re-indexing (`POST /api/sync/push` with SHA-256 `snapshot_hash` deduplication).
-  - Hub can also pull on-demand (`sync_device_now`) or periodically via `GET /api/sync/snapshot` with `ETag` / `304 Not Modified`.
-- **Live Launch Proxying:** When the target handheld responds to `/health`, `launch_game_on_device` transparently opens a Streamable HTTP MCP session on the device and launches the game; when the device is offline, it returns a clean `device_offline` status instead of timing out or erroring.
-- **Direct 24/7 IGDB & RomM Lookups:** Search IGDB v4 or your self-hosted RomM server directly from the homelab hub, annotated with `owned_devices` and platform-aware ownership across every synced handheld.
-- **Web Status Dashboard:** Compact dark OLED status UI at `/` displaying synced devices, online/offline badges, library totals, and recent MCP tool calls.
+  - Handhelds push gzipped snapshots automatically after indexing (`POST /api/sync/push`) with deterministic SHA-256 `snapshot_hash` deduplication.
+  - Hub also supports on-demand (`sync_device_now`) and optional periodic pulls (`GET /api/sync/snapshot` with `ETag` / `304 Not Modified`).
+- **Live Launch Proxying with Clean Offline Fallback:** Probes the target device's `/health` first; if online, opens a Streamable HTTP session and boots the game on the handheld screen (`launch_game_on_device`). If asleep/unreachable, returns `launched: false` (`device_offline`) cleanly without hanging.
+- **Zero-Restart Handheld Token Management:** Register or rotate per-handheld Bearer tokens via `PUT /api/devices/<device_id>/token` without recreating your container or dropping active AI sessions.
+- **Direct 24/7 IGDB & RomM Lookups:** Query IGDB v4 or your self-hosted RomM server directly from your homelab with platform-aware ownership checks across all synced devices.
+- **Homelab-Ready:** Runs as non-root `UID/GID 999:999`, exposes a dark OLED status dashboard at `/`, filters noisy `/health` & `httpx` logs, and ships with a ready-to-use Docker Swarm + Traefik v3 + Authentik ForwardAuth stack.
 
 ---
 
-## Quick Start (Docker Compose)
+## How Handhelds & the Hub Find Each Other
 
-1. Clone this repository on your homelab server (or pull the prebuilt image from `ghcr.io/bboti86/thormcp-hub:latest`):
+ThorMCP and ThorMCP-Hub coordinate over standard HTTP/HTTPS without needing mDNS or broadcast discovery:
+
+1. **You point each handheld to the Hub once:** Enter your Hub URL (`http://192.168.1.50:8765` or `https://thormcp.home.example.org`) and `HUB_SYNC_TOKEN` in **ThorMCP → Settings → HOME HUB SYNC (MULTI-DEVICE)**.
+2. **Handhelds self-register on every sync:** Whenever ThorMCP pushes a snapshot, it includes its unique `device_id`, friendly `device_name`, and current Wi-Fi `lan_mcp_url` (`http://<handheld-wifi-ip>:8765/mcp`).
+3. **Hub tracks IP changes automatically:** The Hub records that LAN URL in SQLite and uses it for background `/health` checks, on-demand pull syncs (`sync_device_now`), and live launch proxying — automatically adapting if your router assigns the handheld a new DHCP address on Wi-Fi.
+4. **Optional pull-only bootstrapping:** If you prefer the Hub to initiate the very first sync before the handheld pushes, pre-register the handheld in `.env` via `STATIC_DEVICES_JSON`.
+
+---
+
+## Deployment (Docker, Traefik v3, Authentik & Swarm)
+
+### Option A — Single-Host Docker Compose (Recommended)
+
+1. Pull or clone this repository on your homelab/NAS:
 
    ```bash
    git clone https://github.com/bboti86/ThorMCP-Hub.git
@@ -29,126 +52,250 @@ When your AYN Thor or other Android gaming handhelds are powered off, asleep, or
    cp .env.example .env
    ```
 
-2. If using a host bind mount (`./data:/data`), make sure UID/GID `999:999` (the non-root `thormcp` user inside the container) can write to it (or use a named Docker volume):
+2. Ensure `/data` is writable by container `UID/GID 999:999` when using a host bind mount (`./data:/data`), or switch to a named Docker volume:
 
    ```bash
    mkdir -p data && sudo chown -R 999:999 data
    ```
 
-3. Edit `.env` and set strong random tokens (`openssl rand -hex 32`) for `HUB_BEARER_TOKEN` / `HUB_SYNC_TOKEN` (plus optional `IGDB_*` / `ROMM_*` credentials):
+3. Edit `.env` and generate strong random tokens (`openssl rand -hex 32`) for `HUB_BEARER_TOKEN` and `HUB_SYNC_TOKEN` (plus optional `IGDB_*` / `ROMM_*` credentials):
 
    ```env
    HUB_PORT=8765
    HUB_BEARER_TOKEN=your-secret-hub-bearer-token
+   HUB_SYNC_TOKEN=your-secret-hub-sync-token
+   ALLOWED_HOSTS=*
    ```
 
-4. Start the container:
+4. Start the service using the prebuilt multi-arch image (`ghcr.io/bboti86/thormcp-hub:latest`, `linux/amd64` + `linux/arm64`):
 
    ```bash
    docker compose up -d
    ```
 
-   *(Deploying on **Docker Swarm** behind Traefik / Authentik or NFS? See [`docker-compose.swarm.yml`](docker-compose.swarm.yml). Keep SQLite single-writer via `replicas: 1`, `update_config.order: stop-first`, and set `HUB_SQLITE_JOURNAL_MODE=DELETE` if `/data` sits on NFS.)*
-
-5. Verify it is healthy:
+5. Verify health and open the web status UI (`http://<homelab-ip>:8765/`):
 
    ```bash
-   curl http://127.0.0.1:8765/health
+   curl -s http://127.0.0.1:8765/health
    ```
 
-   Open `http://<homelab-ip>:8765/` in a browser for the live multi-device status dashboard.
+*(Single-host behind **Traefik v3**? Attach the labels from Option C below to `thormcp-hub` in `docker-compose.yml`.)*
+
+### Option B — Docker Swarm + Traefik v3 + Authentik ForwardAuth
+
+A complete Swarm stack is provided in [`docker-compose.swarm.yml`](docker-compose.swarm.yml). When deploying SQLite on Docker Swarm or NFS/network shares, follow these 4 rules:
+
+1. **Keep SQLite single-writer:** Keep `replicas: 1`, `update_config.order: stop-first`, and optionally pin placement to one Swarm node.
+2. **Use `DELETE` journal mode on NFS:** Set `HUB_SQLITE_JOURNAL_MODE=DELETE` in `.env` if `/data` lives on NFS/SMB/CIFS (keep default `WAL` on local SSDs or Docker named volumes).
+3. **Pass variables via `env_file: [.env]`:** `docker stack deploy` ignores `.env` for `${VAR}` YAML interpolation, so define config inside `.env` referenced by `env_file`.
+4. **Never buffer MCP streams in Traefik:** Set `flushinterval=-1` on the Traefik service and keep compression/buffering middlewares disabled on MCP routes.
+
+```bash
+docker stack deploy -c docker-compose.swarm.yml thormcp
+```
+
+### Option C — Reverse Proxy Setup (Traefik v3 & Authentik ForwardAuth)
+
+Keep the `/` HTML status dashboard behind Authentik SSO while allowing Bearer-authenticated AI clients and handheld sync traffic directly through using **either** method:
+
+- **Method 1 — Higher-priority Traefik v3 bypass router (recommended):** Put `authentik@docker` only on the catch-all web router (`priority=10`), and create an API/MCP router (`priority=20`) without Authentik middleware. Note that **Traefik v3 requires separate single-argument `PathPrefix(...)` matchers joined with `||`**:
+
+  ```yaml
+  labels:
+    - "traefik.enable=true"
+    - "traefik.http.services.thormcp.loadbalancer.server.port=8765"
+    - "traefik.http.services.thormcp.loadbalancer.responseforwarding.flushinterval=-1"
+    # Dashboard router (Authentik SSO)
+    - "traefik.http.routers.thormcp-web.rule=Host(`thormcp.home.example.org`)"
+    - "traefik.http.routers.thormcp-web.entrypoints=websecure"
+    - "traefik.http.routers.thormcp-web.tls=true"
+    - "traefik.http.routers.thormcp-web.priority=10"
+    - "traefik.http.routers.thormcp-web.middlewares=authentik@docker"
+    # API + MCP router (Bearer-protected by ThorMCP-Hub; bypasses ForwardAuth)
+    - "traefik.http.routers.thormcp-api.rule=Host(`thormcp.home.example.org`) && (PathPrefix(`/mcp`) || PathPrefix(`/sse`) || PathPrefix(`/messages`) || PathPrefix(`/api/sync`) || PathPrefix(`/api/devices`) || PathPrefix(`/health`))"
+    - "traefik.http.routers.thormcp-api.entrypoints=websecure"
+    - "traefik.http.routers.thormcp-api.tls=true"
+    - "traefik.http.routers.thormcp-api.priority=20"
+  ```
+
+- **Method 2 — Authentik Proxy Provider Unauthenticated Paths regex:** If routing all paths through Authentik ForwardAuth, add this regex under **Advanced protocol settings → Unauthenticated paths**:
+
+  ```regex
+  ^/(mcp|sse|messages|api/sync|api/devices|health)(/.*)?$
+  ```
 
 ---
 
 ## Pairing Android Handhelds (Multi-Device Setup)
 
-Requires **ThorMCP v0.2.0+** on each Android device:
+Requires **ThorMCP v0.2.0+** on each handheld:
 
-1. Open **ThorMCP** → **Settings** → **HOME HUB SYNC (MULTI-DEVICE)**.
-2. Set a friendly **Device Name** (e.g. `AYN Thor`, `Odin 2`) and review/keep the unique **Device ID**.
-3. Enter **Hub Base URL** (e.g. `http://192.168.1.50:8765` or `https://thormcp.home.example.com`).
-4. Enter the **Hub Sync / Bearer Token** (`HUB_SYNC_TOKEN`, or `HUB_BEARER_TOKEN` if `HUB_SYNC_TOKEN` is left blank).
-5. Tap **Test Connection**, then **Sync Now** (or leave **Auto-Sync After Index** enabled so every re-index pushes automatically).
+1. Open **ThorMCP** on the handheld → **Settings** → **HOME HUB SYNC (MULTI-DEVICE)**.
+2. Set a friendly **Device Name** (e.g. `AYN Thor`, `Odin 2 Portal`) and keep or customize the unique **Device ID**.
+3. Enter your **ThorMCP-Hub Base URL** (`http://192.168.1.50:8765` or `https://thormcp.home.example.org`).
+4. Paste your **Hub Sync / Bearer Token** (`HUB_SYNC_TOKEN`, or `HUB_BEARER_TOKEN` if `HUB_SYNC_TOKEN` is blank).
+5. Leave **Auto-Sync After Index** ON, tap **Test Connection**, and tap **Sync Now** (or use **Sync Hub** on the handheld **Dashboard**).
 
-### Optional: Allow Live Remote Launches & Pull Sync from Hub → Handhelds
+### Optional: Enable Pull Sync & Live Launch Proxy (Hub → Handheld)
 
-If Bearer auth is enabled on a handheld's local ThorMCP server, register its device token using **either**:
+If Bearer authentication is enabled on a handheld (`ThorMCP → Settings → Optional Bearer API Token`), give the Hub that handheld token using **either**:
 
-- **Live API (no container restart required, persisted in `/data`):**
+- **Live API *(recommended — zero restart, persisted in SQLite)*:**
 
   ```bash
-  curl -X PUT https://<hub-url>/api/devices/ayn-thor-a1b2c3/token \
-    -H "Authorization: Bearer $HUB_SYNC_TOKEN" \
+  curl -X PUT https://thormcp.home.example.org/api/devices/<device_id>/token \
+    -H "Authorization: Bearer YOUR_HUB_SYNC_TOKEN" \
     -H "Content-Type: application/json" \
-    -d '{"bearer_token":"handheld-bearer-token"}'
+    -d '{"bearer_token":"YOUR_HANDHELD_BEARER_TOKEN"}'
   ```
 
-  *(To remove a stored token, send `DELETE /api/devices/<device_id>/token`.)*
+  *(To delete a stored token later: `curl -X DELETE https://thormcp.home.example.org/api/devices/<device_id>/token -H "Authorization: Bearer YOUR_HUB_SYNC_TOKEN"`.)*
 
-- **Static `.env` map:** Set `DEVICE_TOKENS_JSON` (or `DEFAULT_DEVICE_BEARER_TOKEN` if shared):
+- **Static `.env` map:** Set `DEVICE_TOKENS_JSON` (or `DEFAULT_DEVICE_BEARER_TOKEN` if shared across devices):
 
   ```env
-  DEVICE_TOKENS_JSON={"ayn-thor-a1b2c3":"handheld-1-bearer-token","odin2-d4e5f6":"handheld-2-bearer-token"}
+  DEVICE_TOKENS_JSON={"ayn-thor-a1b2c3":"handheld-1-token","odin2-d4e5f6":"handheld-2-token"}
   ```
 
-*(Database-stored tokens via `PUT /api/devices/<device_id>/token` take precedence over env vars.)*
-
----
-
-## Reverse Proxy (Traefik & Authentik ForwardAuth)
-
-`ThorMCP-Hub` works behind **Traefik v3** and **Authentik**:
-
-- **Traefik stream flushing:** Set `traefik.http.services.thormcp.loadbalancer.responseforwarding.flushinterval=-1` so `/mcp` (Streamable HTTP) and `/sse` responses are never buffered, and do not attach `compress` or `buffering` middlewares to MCP routes.
-- **Authentik ForwardAuth on `/` + API pass-through:** Keep the `/` HTML dashboard behind Authentik SSO while allowing Bearer-authenticated clients and handhelds through **either** by:
-  - Setting **Unauthenticated paths** on your Authentik Proxy Provider to:
-    ```regex
-    ^/(mcp|sse|messages|api/sync|api/devices|health)(/.*)?$
-    ```
-  - **Or** adding a higher-priority Traefik v3 bypass router without Authentik middleware (as shown in [`docker-compose.swarm.yml`](docker-compose.swarm.yml)), using separate single-argument `PathPrefix(...)` rules joined by `||`.
+*(Tokens saved via `PUT /api/devices/<device_id>/token` override `DEVICE_TOKENS_JSON` and `DEFAULT_DEVICE_BEARER_TOKEN`.)*
 
 ---
 
 ## Connecting AI Clients
 
-Point your MCP client (Claude Desktop, Antigravity CLI, Cursor, Windsurf, Cline, etc.) at the Hub instead of individual handhelds:
+Point your MCP clients to `https://thormcp.home.example.org/mcp` (or `http://<HOMELAB_IP>:8765/mcp`) using `HUB_BEARER_TOKEN`. Legacy SSE is also available at `/sse`.
+
+### Google Antigravity (CLI, App & IDE)
+
+```bash
+# Register globally (~/.gemini/config/mcp_config.json)
+agy mcp add --type http \
+  -H "Authorization: Bearer YOUR_HUB_BEARER_TOKEN" \
+  thormcp-hub https://thormcp.home.example.org/mcp
+```
+
+Or in `~/.gemini/config/mcp_config.json` / `.agents/mcp_config.json`:
 
 ```json
 {
   "mcpServers": {
     "thormcp-hub": {
-      "type": "http",
-      "url": "http://<homelab-ip>:8765/mcp",
+      "serverUrl": "https://thormcp.home.example.org/mcp",
       "headers": {
-        "Authorization": "Bearer your-secret-hub-bearer-token"
+        "Authorization": "Bearer YOUR_HUB_BEARER_TOKEN"
       }
     }
   }
 }
 ```
 
-Legacy SSE transport is also available at `http://<homelab-ip>:8765/sse`.
+### Claude Code CLI
+
+```bash
+claude mcp add --transport http thormcp-hub https://thormcp.home.example.org/mcp \
+  --header "Authorization: Bearer YOUR_HUB_BEARER_TOKEN"
+```
+
+### Claude Desktop (HTTPS Connector or LAN HTTP Bridge)
+
+- If `ThorMCP-Hub` is exposed over **HTTPS** with a trusted cert, add `https://thormcp.home.example.org/mcp` directly in Claude Desktop / Web Connectors.
+- For **HTTP-only LAN** (`http://<HOMELAB_IP>:8765/mcp`), bridge via `mcp-remote` in `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "thormcp-hub": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "http://192.168.1.50:8765/mcp",
+        "--allow-http",
+        "--header",
+        "Authorization:Bearer YOUR_HUB_BEARER_TOKEN"
+      ]
+    }
+  }
+}
+```
+
+### Cursor, VS Code & Windsurf
+
+- **Cursor (`~/.cursor/mcp.json`)** / **Windsurf (`~/.codeium/windsurf/mcp_config.json`):** Use `"url"` (Cursor) or `"serverUrl"` (Windsurf) pointing to `https://thormcp.home.example.org/mcp` with `"Authorization": "Bearer YOUR_HUB_BEARER_TOKEN"`.
+- **VS Code (`.vscode/mcp.json`):**
+
+```json
+{
+  "servers": {
+    "thormcp-hub": {
+      "type": "http",
+      "url": "https://thormcp.home.example.org/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_HUB_BEARER_TOKEN"
+      }
+    }
+  }
+}
+```
+
+### Cloud AI Clients & Quick Smoke Test
+
+- **Cloud AI Clients (ChatGPT Connectors, Claude Web/Mobile):** Expose `ThorMCP-Hub` via Traefik HTTPS (with `HUB_BEARER_TOKEN` required and `ALLOWED_HOSTS=*` or your public domain) and register `https://thormcp.home.example.org/mcp`.
+- **Quick check (`curl` & MCP Inspector):**
+
+  ```bash
+  curl -s https://thormcp.home.example.org/health | jq
+  npx -y @modelcontextprotocol/inspector
+  ```
 
 ---
 
-## MCP Tools & Resources
+## What You Can Ask & MCP Reference
 
-### Tools
-| Tool | Purpose |
+### Tools (`8` Total)
+
+| Tool | Purpose | Key Inputs |
+|---|---|---|
+| `search_local_library` | FTS5 search across all synced handhelds (or scoped to one `device_id`) with exact per-game disk sizes | `query?`, `platform?`, `genre?`, `has_save_data?`, `sort_by?` (`default`, `size_desc`, `size_asc`, `title`, `last_played`), `limit?`, `device_id?` |
+| `get_local_game_details` | Full metadata, ROM + save disk usage (`total_disk_bytes`/`total_disk_mb`), save timestamps, compatible emulators, and `other_device_copies` | `game_id?`, `title?`, `device_id?` |
+| `list_installed_emulators` | Installed standalone emulators, frontends, and RetroArch cores per device (excludes launchers when filtered by `platform`) | `platform?`, `device_id?` |
+| `search_external_gamedb` | Queries IGDB v4 and tags results with platform-aware `OWNED_ON_DEVICE`, `AVAILABLE_ON_ROMM`, `NOT_OWNED`, `owned_platforms`, and `owned_devices` | `query`, `platform?`, `genre?`, `similar_to?`, `exclude_owned?`, `device_id?` |
+| `check_romm_server` | *(Active when `ROMM_*` configured)* Searches RomM `/api/roms` and tags ownership across synced handhelds (`owned_devices`) | `query`, `platform?`, `device_id?` |
+| `launch_game_on_device` | *(Active when `ALLOW_LAUNCH_PROXY=true`)* Probes target handheld and proxies `launch_game_on_device` if awake, or returns `device_offline` cleanly | `game_id`, `device_id?`, `emulator_package?` |
+| `list_devices` | Lists all registered handhelds with online/offline status, game counts, total storage, and sync timestamps | *(none)* |
+| `sync_device_now` | Triggers an on-demand pull sync (`GET /api/sync/snapshot` with `ETag` / `304`) from one handheld or all handhelds | `device_id?` |
+
+### Resources (`3` Total)
+
+| URI | Description |
 |---|---|
-| `search_local_library` | FTS5 search across all synced handhelds (or filter by `device_id`, `platform`, `genre`, `has_save_data`, `sort_by`). |
-| `get_local_game_details` | Full metadata, ROM/save disk usage, save timestamps, compatible emulators, and `other_device_copies`. |
-| `list_installed_emulators` | Installed standalone emulators, frontends, and RetroArch cores per device (excludes launchers on `platform` filter). |
-| `search_external_gamedb` | Queries IGDB v4 and tags results with multi-device `owned_devices`, `owned_platforms`, and RomM availability. |
-| `check_romm_server` | *(Registered when `ROMM_*` configured)* Queries RomM `/api/roms` and checks ownership across all synced handhelds. |
-| `launch_game_on_device` | *(Registered when `ALLOW_LAUNCH_PROXY=true`)* Proxies launch to target device if online, or returns `device_offline`. |
-| `list_devices` | Lists all registered handhelds with live online/offline status, game counts, storage, and sync timestamps. |
-| `sync_device_now` | Triggers an on-demand pull sync (`GET /api/sync/snapshot`) from one device or all devices. |
+| `thor://library/stats` | Aggregate totals across all synced devices, per-platform counts & storage (`storage_bytes`, `storage_mb`), and per-device breakdowns |
+| `thor://emulators/installed` | Combined installed emulators, frontends, and RetroArch cores across synced handhelds |
+| `thor://devices` | Live device registry (online/offline status, counts, `last_synced_at`, `last_health_error`) and recent sync history |
 
-### Resources
-- `thor://library/stats` — Aggregate totals, per-platform stats, and per-device breakdowns.
-- `thor://emulators/installed` — Combined installed emulators and RetroArch cores across synced devices.
-- `thor://devices` — Registered device statuses and recent sync history.
+### Example Multi-Device & Offline Prompts
+
+- *"Even though my AYN Thor is turned off right now, which PS2 and Switch games on it take up the most storage (`sort_by=size_desc`)?"*
+- *"Compare which handhelds (`list_devices` / `thor://library/stats`) have the largest backlog, and check `other_device_copies` for games duplicated across both devices."*
+- *"Recommend 10 GBA or SNES tactical RPGs via IGDB that aren't on any of my handhelds (`exclude_owned=true`) and tell me if any are on RomM."*
+- *"Check `list_devices`; if my AYN Thor is online, launch Super Mario World on it, and let me know cleanly if it's asleep."*
+- *"Run `sync_device_now` for my AYN Thor to pull any new saves I just created."*
+
+---
+
+## HTTP & REST Endpoints Quick Reference
+
+| Endpoint | Auth Required | Purpose |
+|---|---|---|
+| `GET /` | Authentik SSO *(optional, via Traefik)* | Compact dark OLED HTML status dashboard |
+| `GET /health` | None | Healthcheck JSON (`status`, `version`, `devices_count`, `online_devices_count`, `indexed_games`, feature flags) |
+| `POST` / `GET` / `DELETE /mcp` | `HUB_BEARER_TOKEN` | MCP Streamable HTTP endpoint |
+| `GET /sse` & `POST /messages/` | `HUB_BEARER_TOKEN` | Legacy MCP HTTP + SSE transport |
+| `GET /api/sync/ping` | `HUB_SYNC_TOKEN` | Connectivity & auth check used by ThorMCP **Test Connection** |
+| `POST /api/sync/push` | `HUB_SYNC_TOKEN` | Gzipped or plain JSON snapshot ingestion (`max 50 MB`, `schema_version = 1`) |
+| `GET /api/devices` | `HUB_SYNC_TOKEN` | JSON list of registered handhelds and their status |
+| `PUT /api/devices/{device_id}/token` | `HUB_SYNC_TOKEN` | Persist/rotate a handheld's local Bearer token without restarting (`{"bearer_token":"..."}`) |
+| `DELETE /api/devices/{device_id}/token` | `HUB_SYNC_TOKEN` | Remove a persisted per-device Bearer token |
 
 ---
 
@@ -159,32 +306,40 @@ Legacy SSE transport is also available at `http://<homelab-ip>:8765/sse`.
 | `HUB_HOST` | `0.0.0.0` | Listen address inside container. |
 | `HUB_PORT` | `8765` | HTTP server port. |
 | `HUB_DB_PATH` | `/data/thormcp-hub.db` | SQLite database file path. |
-| `HUB_SQLITE_JOURNAL_MODE` | `WAL` | SQLite `PRAGMA journal_mode` (`WAL` for local SSD/volumes; `DELETE` recommended on NFS). |
-| `LOG_LEVEL` | `INFO` | App log level (`DEBUG` enables `httpx`/`httpcore` traces; `INFO` silences routine 200 `/health` noise). |
-| `HUB_BEARER_TOKEN` | *(empty)* | Bearer token required for `/mcp` and `/sse` requests. |
-| `HUB_SYNC_TOKEN` | `HUB_BEARER_TOKEN` | Bearer token required for `/api/sync/*` and `/api/devices*` endpoints. |
-| `ALLOWED_HOSTS` | `*` | `*` disables DNS rebinding Host rejection for reverse proxies/LAN; set comma-separated list to restrict. |
-| `HEALTH_POLL_INTERVAL_SECONDS` | `60` | Interval to poll `<device>/health` (`0` disables; logs only online/offline state changes at `INFO`). |
-| `PULL_SYNC_INTERVAL_SECONDS` | `0` | Optional periodic snapshot pull interval (`0` disables). |
+| `HUB_SQLITE_JOURNAL_MODE` | `WAL` | SQLite `PRAGMA journal_mode` (`WAL` for local SSD/volumes; `DELETE` recommended on NFS/network shares). |
+| `LOG_LEVEL` | `INFO` | Logging level (`INFO` suppresses noisy 200 `/health` & `httpx`/`httpcore` logs; `DEBUG` enables full traces). |
+| `HUB_BEARER_TOKEN` | *(empty)* | Bearer token required for `/mcp`, `/sse`, and `/messages/`. |
+| `HUB_SYNC_TOKEN` | `HUB_BEARER_TOKEN` | Bearer token required for `/api/sync/*` and `/api/devices*`. Defaults to `HUB_BEARER_TOKEN` when blank. |
+| `ALLOWED_HOSTS` | `*` | `*` disables DNS rebinding Host rejection for homelab reverse proxies/LAN; or set a comma-separated Host allowlist. |
+| `HEALTH_POLL_INTERVAL_SECONDS` | `60` | Background `<device>/health` polling interval (`0` disables; logs only online/offline state changes at `INFO`). |
+| `PULL_SYNC_INTERVAL_SECONDS` | `0` | Optional periodic snapshot pull interval (`0` disables periodic pulls; `sync_device_now` still works). |
 | `ALLOW_LAUNCH_PROXY` | `true` | Expose `launch_game_on_device` proxy tool. |
-| `DEVICE_TOKENS_JSON` | `{}` | JSON map of `{"device_id": "device_bearer_token"}` for pull/launch proxy calls. |
-| `DEFAULT_DEVICE_BEARER_TOKEN` | *(empty)* | Fallback Bearer token for handhelds not in `DEVICE_TOKENS_JSON`. |
-| `STATIC_DEVICES_JSON` | `[]` | Optional JSON list of pull-only handhelds to pre-register on startup. |
-| `IGDB_CLIENT_ID` / `IGDB_CLIENT_SECRET` | *(empty)* | Twitch OAuth credentials for IGDB API v4. |
-| `ROMM_BASE_URL` / `ROMM_API_TOKEN` / `ROMM_USERNAME` / `ROMM_PASSWORD` | *(empty)* | Self-hosted RomM server credentials. |
+| `DEVICE_TOKENS_JSON` | `{}` | Static JSON map of `{"device_id": "handheld_bearer_token"}` for pull/launch proxy calls. |
+| `DEFAULT_DEVICE_BEARER_TOKEN` | *(empty)* | Fallback Bearer token for handhelds without an entry in SQLite `device_tokens`, `DEVICE_TOKENS_JSON`, or `STATIC_DEVICES_JSON`. |
+| `STATIC_DEVICES_JSON` | `[]` | Optional JSON list of pull-only handhelds (`device_id`, `device_name`, `lan_mcp_url`, optional `bearer_token`) seeded on startup. |
+| `IGDB_CLIENT_ID` / `IGDB_CLIENT_SECRET` | *(empty)* | Twitch Developer Portal `client_credentials` for IGDB API v4 (`https://localhost` redirect URI). |
+| `ROMM_BASE_URL` / `ROMM_API_TOKEN` / `ROMM_USERNAME` / `ROMM_PASSWORD` | *(empty)* | Self-hosted RomM server connection (`ROMM_API_TOKEN` Bearer auth or `ROMM_USERNAME`+`ROMM_PASSWORD` Basic Auth). |
 
 ---
 
-## Local Development & Tests
+## Troubleshooting
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
-pytest -v
-thormcp-hub
-```
+- **Container fails with `sqlite3.OperationalError: attempt to write a readonly database`:** Host bind mounts (`./data:/data`) are often created owned by `root:root`. Run `sudo chown -R 999:999 ./data` (matching the container's `thormcp` user) or use a named Docker volume.
+- **Handheld **Test Connection** / **Sync Now** fails or receives HTML login page:** Check that **Hub Sync / Bearer Token** matches `HUB_SYNC_TOKEN` (or `HUB_BEARER_TOKEN` if unset), and ensure Traefik/Authentik bypasses `/api/sync`, `/api/devices`, `/mcp`, `/sse`, `/messages`, and `/health`.
+- **`sync_device_now` or `launch_game_on_device` returns `401 Unauthorized`:** Register the handheld's local Bearer token on the Hub via `PUT /api/devices/<device_id>/token` (or `DEVICE_TOKENS_JSON`).
+- **`launch_game_on_device` returns `device_offline`:** Expected whenever the handheld is asleep, powered off, away from home LAN, or ThorMCP server is stopped; all library, emulator, IGDB, and RomM tools remain online.
+- **SQLite locking or `-wal` issues on NFS / Swarm:** Set `HUB_SQLITE_JOURNAL_MODE=DELETE` in `.env` and keep `replicas: 1` with `update_config.order: stop-first` in Swarm.
+- **RomM or IGDB tool missing after startup:** Check `docker logs` for startup warnings (`config_warnings()`) — both `IGDB_CLIENT_ID` + `IGDB_CLIENT_SECRET` (or `ROMM_BASE_URL` + credentials) must be set together.
+- **Streaming hangs behind Traefik:** Ensure `traefik.http.services.thormcp.loadbalancer.responseforwarding.flushinterval=-1` is set and remove any `compress` / `buffering` middlewares from `/mcp` and `/sse`.
+
+---
+
+## Architecture, Local Development & Contributing
+
+For system diagrams, SQLite FTS5 schema & sync wire contract internals, pure ASGI middleware security design, local Python setup, `pytest` suite overview, and multi-arch GHCR CI/CD workflows, see **[Technical Architecture & Development Guide](docs/ARCHITECTURE.md)**.
+
+---
 
 ## License
 
-MIT License — see [LICENSE](LICENSE).
+Licensed under the **MIT License** — see [LICENSE](LICENSE) for details.
