@@ -250,6 +250,77 @@ claude mcp add --transport http thormcp-hub https://thormcp.home.example.org/mcp
 
 ---
 
+## Home Assistant Integration (MCP & Voice Commands)
+
+You can query your handheld game libraries, check storage space, get IGDB/RomM recommendations, and launch games **hands-free via Home Assistant Assist** (`"Hey Nabu"` / Home Assistant Voice Preview Edition / Android Assist widget).
+
+- **Why use `ThorMCP-Hub` for Home Assistant:** Home Assistant's MCP Client stays connected and refreshes its tool catalog every 30 minutes. Connecting Home Assistant to **24/7 `ThorMCP-Hub`** keeps voice queries working even when your handhelds are asleep or powered off, while still proxying `launch_game_on_device` live whenever a handheld is awake.
+- **Pick the right Home Assistant integration:** Home Assistant has two opposite MCP integrations. Use **`Model Context Protocol Client`** (`mcp`, which gives Assist tools from ThorMCP) — *not* `Model Context Protocol` (`mcp_server`, which exposes Home Assistant entities to Claude/ChatGPT).
+
+### Authentication Setup (Static Bearer Token Note)
+
+Home Assistant's built-in **Model Context Protocol Client** integration supports unauthenticated URLs or OAuth 2.0 (triggered automatically on `HTTP 401`), and does **not** currently provide a UI field for a static `Authorization: Bearer <token>` header. Choose either homelab pattern below:
+
+- **Option A — Traefik v3 IP-Restricted Header Injection *(Recommended when `HUB_BEARER_TOKEN` is set)*:** Create a LAN/internal-only Traefik router restricted to your Home Assistant host's IP (`192.168.1.20/32`) that injects `Authorization: Bearer YOUR_HUB_BEARER_TOKEN` cleanly upstream:
+
+  ```yaml
+  labels:
+    # Restrict access strictly to your Home Assistant host IP
+    - "traefik.http.middlewares.thormcp-ha-allow.ipallowlist.sourcerange=192.168.1.20/32"
+    # Inject HUB_BEARER_TOKEN for Home Assistant (keep compose/dynamic files chmod 600, never commit real tokens)
+    - "traefik.http.middlewares.thormcp-ha-auth.headers.customrequestheaders.Authorization=Bearer YOUR_HUB_BEARER_TOKEN"
+    - "traefik.http.routers.thormcp-ha.rule=Host(`thormcp-ha.home.example.org`) && (PathPrefix(`/mcp`) || PathPrefix(`/sse`) || PathPrefix(`/messages`))"
+    - "traefik.http.routers.thormcp-ha.entrypoints=websecure"
+    - "traefik.http.routers.thormcp-ha.tls=true"
+    - "traefik.http.routers.thormcp-ha.service=thormcp"
+    # Use `@swarm` instead of `@docker` when deploying under Docker Swarm provider
+    - "traefik.http.routers.thormcp-ha.middlewares=thormcp-ha-allow@docker,thormcp-ha-auth@docker"
+  ```
+
+- **Option B — Private LAN / Docker Network (No Auth):** If `ThorMCP-Hub` is strictly unreachable from the internet and `HUB_BEARER_TOKEN` is blank, point Home Assistant directly to `http://192.168.1.50:8765/mcp` (or `http://thormcp-hub:8765/mcp` on a shared Docker network).
+
+### Step 1 — Add `Model Context Protocol Client` in Home Assistant
+
+1. In Home Assistant, go to **Settings → Devices & services → Add Integration**.
+2. Search for **Model Context Protocol Client** and select it.
+3. Enter your Hub Streamable HTTP URL (e.g., `https://thormcp-ha.home.example.org/mcp` or `http://192.168.1.50:8765/mcp`). Home Assistant tries **Streamable HTTP** first and falls back to **SSE** automatically.
+4. Click **Submit**.
+
+> **Note:** Home Assistant's MCP Client imports **MCP Tools** only (not MCP Resources such as `thor://...`). All Hub tools (`search_local_library`, `get_local_game_details`, `list_installed_emulators`, `search_external_gamedb`, `check_romm_server`, `launch_game_on_device`, `list_devices`, and `sync_device_now`) are imported automatically and refreshed every 30 minutes.
+
+### Step 2 — Enable ThorMCP Tools on Your AI Conversation Agent
+
+Requires a tool-capable AI conversation agent integration in Home Assistant (**OpenAI Conversation**, **Google Generative AI**, **Anthropic**, or local **Ollama** running a tool-calling model):
+
+1. Open **Settings → Devices & services**, select your AI conversation agent integration, and click the **cogwheel** icon next to your agent.
+2. Under **AI tools**, enable the **ThorMCP-Hub** tool set alongside **Device control** (so the same assistant can control smart home devices and query/launch retro games).
+3. *(Recommended for crisp voice replies)* Add guidance like this to the agent's **Instructions** box:
+   ```text
+   When asked about handheld games, libraries, storage, or launching games, use the ThorMCP-Hub tools. Keep spoken responses concise (1-3 short sentences suitable for text-to-speech). Before calling launch_game_on_device, look up the exact game_id via search_local_library first; if a handheld is offline, tell the user clearly.
+   ```
+4. Click **Submit**.
+
+### Step 3 — Wire Up Voice Commands in Assist
+
+1. Go to **Settings → Voice assistants**, open your assistant (or click **Add assistant**).
+2. Set **Conversation agent** to the AI agent configured in Step 2.
+3. Enable **Prefer handling commands locally** so fast smart-home commands (`"Turn off the living room lights"`) resolve locally without LLM latency, while gaming questions and launch requests fall through to the AI agent + ThorMCP tools.
+4. Under **Speech-to-text**, use an open-vocabulary engine such as **Whisper** or Home Assistant Cloud *(avoid Speech-to-Phrase alone, since fixed-grammar models cannot transcribe arbitrary game titles)*.
+5. Under **Text-to-speech**, pick **Piper** or Cloud TTS.
+6. Speak to Assist via **Home Assistant Voice Preview Edition** (or any ESP32 voice satellite), the **Home Assistant Companion app** (Assist widget/shortcut), or the web Assist dialog.
+
+### Step 4 — Example Voice Commands & Debugging
+
+- *"Which Switch or PS2 games on my AYN Thor use the most storage space?"*
+- *"Do I have Chrono Trigger saved on any of my handhelds, and when did I last play it?"*
+- *"Recommend a tactical RPG on GBA that I don't own yet, or check if one is on RomM."*
+- *"Launch Super Mario World on my AYN Thor."* *(With **Overlay** permission granted on the handheld, it boots directly on screen!)*
+- *"Dim the living room lights to 20 percent and launch Exit on my AYN Thor."*
+
+To inspect tool arguments and responses while tuning voice prompts, check **Settings → Voice assistants → ⋮ → Debug** or expand **Show details** in the desktop web Assist dialog.
+
+---
+
 ## What You Can Ask & MCP Reference
 
 ### Tools (`8` Total)
@@ -331,6 +402,7 @@ claude mcp add --transport http thormcp-hub https://thormcp.home.example.org/mcp
 - **SQLite locking or `-wal` issues on NFS / Swarm:** Set `HUB_SQLITE_JOURNAL_MODE=DELETE` in `.env` and keep `replicas: 1` with `update_config.order: stop-first` in Swarm.
 - **RomM or IGDB tool missing after startup:** Check `docker logs` for startup warnings (`config_warnings()`) — both `IGDB_CLIENT_ID` + `IGDB_CLIENT_SECRET` (or `ROMM_BASE_URL` + credentials) must be set together.
 - **Streaming hangs behind Traefik:** Ensure `traefik.http.services.thormcp.loadbalancer.responseforwarding.flushinterval=-1` is set and remove any `compress` / `buffering` middlewares from `/mcp` and `/sse`.
+- **Home Assistant prompts for OAuth Client ID & Secret when adding the MCP URL:** Home Assistant's `Model Context Protocol Client` interprets `HTTP 401 Unauthorized` as OAuth 2.0 and does not support static Bearer headers natively. See [Authentication Setup (Static Bearer Token Note)](#authentication-setup-static-bearer-token-note) above for IP-restricted Traefik header injection (`ipAllowList` + `customRequestHeaders`) or private internal LAN options.
 
 ---
 
